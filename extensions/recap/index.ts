@@ -54,12 +54,14 @@ export default function (pi: ExtensionAPI): void {
 
 	function pickModel(ctx: ExtensionContext): { model?: ReturnType<ExtensionContext["modelRegistry"]["find"]>; missing: string } {
 		const registry = ctx.modelRegistry;
-		if (configured) return { model: registry.find(configured.provider, configured.id), missing: label(configured) };
-		const preferred = registry.find(DEFAULT_MODEL.provider, DEFAULT_MODEL.id);
-		if (preferred) return { model: preferred, missing: label(DEFAULT_MODEL) };
+		const target = configured ?? DEFAULT_MODEL;
+		const preferred = registry.find(target.provider, target.id);
+		if (preferred && registry.hasConfiguredAuth(preferred)) return { model: preferred, missing: label(target) };
+		const missing = preferred ? `${label(target)} 未配置凭据` : `未找到 ${label(target)}`;
+		if (configured) return { missing };
 		let current: ReturnType<ExtensionContext["modelRegistry"]["find"]>;
 		try { current = ctx.model; } catch {}
-		return { model: current, missing: `${label(DEFAULT_MODEL)}，也没有当前模型` };
+		return { model: current, missing: `${missing}，也没有当前模型` };
 	}
 
 	function clear(ui: ExtensionContext["ui"]): Promise<void> | undefined {
@@ -95,7 +97,7 @@ export default function (pi: ExtensionAPI): void {
 			const registry = ctx.modelRegistry;
 			const { model, missing } = pickModel(ctx);
 			if (!model) {
-				ui.notify(`回顾不可用：未找到 ${missing}（可在 recap.json 里设置 model）`, "warning");
+				ui.notify(`回顾不可用：${missing}（可在 recap.json 里设置 model）`, "warning");
 				return;
 			}
 			const budget = Math.min(2048, model.contextWindow - 1024);

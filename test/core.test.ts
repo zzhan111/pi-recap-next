@@ -3,6 +3,8 @@ import { test, mock, after } from "node:test";
 import { setImmediate as turn } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import fs from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { syncBuiltinESMExports } from "node:module";
 import {
 	createAgentSession, createEventBus, createExtensionRuntime, ExtensionRunner, ModelRegistry, ModelRuntime, SessionManager, SettingsManager, getAgentDir,
@@ -14,12 +16,16 @@ import { approxTokens, formatRecap, makeContext, parseRecap, selectExcerpts, ter
 
 const { loadExtensionFromFactory } = await import(new URL("./core/extensions/loader.js",
 	import.meta.resolve("@earendil-works/pi-coding-agent")));
+const { KeybindingsManager: NativeKeybindings } = await import(new URL("./core/keybindings.js",
+	import.meta.resolve("@earendil-works/pi-coding-agent")));
+const { InteractiveMode } = await import(new URL("./modes/interactive/interactive-mode.js",
+	import.meta.resolve("@earendil-works/pi-coding-agent")));
 const answer = () => fauxAssistantMessage('{"stop":"测试已完成","next":"检查差异"}');
 const flush = async () => { await turn(); };
 
-const agentDir = "/virtual-recap-agent";
-const configPath = `${agentDir}/keybindings.json`;
-const recapPath = `${agentDir}/recap.json`;
+const agentDir = join(tmpdir(), "virtual-recap-agent");
+const configPath = join(agentDir, "keybindings.json");
+const recapPath = join(agentDir, "recap.json");
 let recapText;
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -54,16 +60,17 @@ after(() => {
 	syncBuiltinESMExports();
 });
 
-async function host({ empty = false, missing = false, real = false, config = undefined, recap = undefined, current = false } = {}) {
+async function host({ empty = false, missing = false, real = false, config = undefined, recap = undefined, current = false, provider = "deepseek" } = {}) {
 	configText = config;
 	recapText = recap;
 	const sm = SessionManager.inMemory("/recap-test");
 	if (!empty) sm.appendMessage({ role: "user", content: "完成测试后检查差异", timestamp: 0 });
-	const faux = fauxProvider({ provider: "deepseek", models: missing ? [{ id: "other" }] : [{ id: "deepseek-flash" }, { id: "other" }] });
+	const faux = fauxProvider({ provider, models: missing ? [{ id: "other" }] : [{ id: "deepseek-flash" }, { id: "other" }] });
 	const modelRuntime = await ModelRuntime.create({
 		credentials: new InMemoryCredentialStore(), modelsPath: null, refreshOnCreate: false, allowModelNetwork: false,
 	});
 	modelRuntime.registerNativeProvider(faux.provider);
+	await modelRuntime.refresh({ allowNetwork: false });
 	const registry = new ModelRegistry(modelRuntime);
 	const calls = [];
 	if (!real) registry.streamSimple = (model, context, options) => {
@@ -83,7 +90,7 @@ async function host({ empty = false, missing = false, real = false, config = und
 	const placements = [];
 	const forbidden = () => { throw new Error("Main session action forbidden"); };
 	runner.bindCore(runtime, {
-		getModel: current ? () => registry.find("deepseek", "other") : forbidden, getScopedModels: () => [], isIdle: () => idle,
+		getModel: current ? () => registry.find(provider, "other") : forbidden, getScopedModels: () => [], isIdle: () => idle,
 		isProjectTrusted: () => false, getSignal: forbidden, abort: forbidden,
 		hasPendingMessages: () => pending, shutdown: forbidden, getContextUsage: forbidden,
 		compact: forbidden, getSystemPrompt: forbidden,
@@ -545,10 +552,6 @@ test("valid complete generated clauses survive parsing and widget display", asyn
 });
 
 const action = "extensions.recap.toggle";
-const { KeybindingsManager: NativeKeybindings } = await import(new URL("./core/keybindings.js",
-	import.meta.resolve("@earendil-works/pi-coding-agent")));
-const { InteractiveMode } = await import(new URL("./modes/interactive/interactive-mode.js",
-	import.meta.resolve("@earendil-works/pi-coding-agent")));
 
 test("factory reads only the existing agent-dir keybindings entry and registers its physical keys", async () => {
 	const previous = getKeybindings();
@@ -776,6 +779,26 @@ test("without deepseek-flash or recap.json, recap uses the session's current mod
 	assert.equal(h.calls.length, 1);
 	assert.equal(h.calls[0].model.id, "other");
 	await h.settle();
+});
+
+test("a built-in DeepSeek model without credentials falls back only when not explicitly selected", async () => {
+	// Register the authenticated faux provider separately, leaving the built-in DeepSeek catalog intact.
+	const options = { provider: "recap-test", current: true };
+	const h = await host(options);
+	const preferred = h.registry.find("deepseek", "deepseek-flash");
+	assert.ok(preferred);
+	assert.equal(h.registry.hasConfiguredAuth(preferred), false);
+	h.press();
+	assert.equal(h.calls.length, 1);
+	assert.equal(h.calls[0].model.provider, "recap-test");
+	assert.equal(h.calls[0].model.id, "other");
+	await h.settle();
+
+	const explicit = await host({ ...options, recap: JSON.stringify({ model: "deepseek/deepseek-flash" }) });
+	explicit.press();
+	assert.equal(explicit.calls.length, 0);
+	assert.equal(explicit.line(), undefined);
+	assert.match(explicit.warnings[0], /deepseek\/deepseek-flash.*凭据/);
 });
 
 test("malformed recap.json is ignored and the default model is used", async () => {

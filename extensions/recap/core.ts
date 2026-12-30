@@ -82,7 +82,8 @@ export function parseRecap(response: AssistantMessage): Recap | null {
 	const text = response.content.filter((part) => part.type === "text").map((part) => part.text).join("");
 	if (text.length > 4096) return null;
 	try {
-		const value: unknown = JSON.parse(text);
+		const fence = /^```(?:json)?([\s\S]*)```$/i.exec(text.trim());
+		const value: unknown = JSON.parse(fence?.[1] ?? text);
 		if (typeof value !== "object" || value === null || Array.isArray(value)
 			|| Object.keys(value).length !== 2 || !("stop" in value) || !("next" in value)
 			|| typeof value.stop !== "string" || typeof value.next !== "string") return null;

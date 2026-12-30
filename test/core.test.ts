@@ -251,6 +251,24 @@ test("empty, unavailable, busy, and pending sessions do not request, and remain 
 	}
 });
 
+test("parseRecap accepts one JSON fence without relaxing response validation", () => {
+	const value = { stop: "Tests passed", next: "Review changes" };
+	const json = JSON.stringify(value);
+	const fenced = "```json\n" + json + "\n```";
+	for (const text of [json, fenced, "\n```\r\n" + json + "\r\n```\n"]) {
+		assert.deepEqual(parseRecap(fauxAssistantMessage(text)), value);
+	}
+	for (const text of [
+		"Here is the recap:\n" + fenced, fenced + "\nDone", fenced + "\n" + fenced,
+		"```js\n" + json + "\n```", "```json\n" + json,
+		'```json\n{"stop":"a","next":"b","extra":1}\n```',
+		'```\n{"stop":"a","next":" "}\n```',
+		fenced.padEnd(4097, " "),
+	]) {
+		assert.equal(parseRecap(fauxAssistantMessage(text)), null);
+	}
+});
+
 test("all unsuccessful stop reasons and malformed responses clear loading and allow retry", async () => {
 	const responses = [
 		...["pending", "length", "toolUse", "error", "aborted", "deferred"].map((stopReason) => ({ ...answer(), stopReason })),
